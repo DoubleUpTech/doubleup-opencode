@@ -1,0 +1,35 @@
+{
+  "name": "@doubleuptech/opencode-doubleup",
+  "version": "0.1.0",
+  "description": "Double Up courts for OpenCode: cross-harness pair play with the [CC] mod.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.tsx",
+    "./rpc": "./src/rpc.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "check": "tsc -p . --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.9.13",
+    "@opentui/solid": ">=0.9.13",
+    "solid-js": ">=1.9.0"
+  },
+  "devDependencies": {
+    "@opencode/theme": "^2.5.1",
+    "@opentui/core": "^0.9.17",
+    "@opentui/solid": "^0.9.17",
+    "@types/bun": "latest",
+    "solid-js": "^1.9.21",
+    "typescript": "^5.9.3"
+  },
+  "license": "MIT"
+}
