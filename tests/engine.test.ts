@@ -7,6 +7,7 @@ import { DoubleUpChatSent, Engine } from '../src/core/engine'
 import type { EngineContext } from '../src/core/engine'
 import { ACTIVE_MS } from '../src/core/ladder'
 import type { FeedEvent, SeatJson } from '../src/core/state'
+import type { CommandEditor } from '@opencode/plugin/promise/command'
 import type { SessionContext, SessionPrompt } from '@opencode/plugin/promise/session'
 import { mkdtempSync } from 'node:fs'
 
@@ -68,12 +69,14 @@ interface Stubbed {
   store: Map<string, unknown>
   prompts: RecordedPrompt[]
   events: EngineEvents[]
+  commands: { name: string; execute: (input: { sessionID: string; prompt: { text: string }; delivery: string }) => Promise<void> }[]
 }
 
 function stubContext(): Stubbed {
   const store = new Map<string, unknown>()
   const prompts: RecordedPrompt[] = []
   const events: EngineEvents[] = []
+  const commands: Stubbed['commands'] = []
   const noop = { dispose: async () => {} }
   const ctx = {
     location: { directory: workdir },
@@ -93,7 +96,16 @@ function stubContext(): Stubbed {
       hook: async () => noop,
     },
     tool: { transform: async () => noop },
-    command: { transform: async () => noop },
+    command: {
+      transform: async (edit: (editor: CommandEditor) => void) => {
+        edit({
+          add: definition => {
+            commands.push({ name: definition.name, execute: input => definition.execute(input as never) })
+          },
+        })
+        return noop
+      },
+    },
     rpc: {
       register: async () => ({
         events: { emit: async (event: string, data: unknown) => void events.push({ event, data }) },
@@ -101,7 +113,7 @@ function stubContext(): Stubbed {
       }),
     },
   } as unknown as EngineContext
-  return { ctx, store, prompts, events }
+  return { ctx, store, prompts, events, commands }
 }
 
 const engines: Engine[] = []
@@ -112,13 +124,13 @@ afterEach(async () => {
 // A session that restores logged-in on court 7: token on file, match state
 // on file, no HTTP needed to come back.
 async function liveEngine(): Promise<Omit<Stubbed, 'ctx'> & { engine: Engine }> {
-  const { ctx, store, prompts, events } = stubContext()
+  const { ctx, store, prompts, events, commands } = stubContext()
   await ctx.storage.set('token', 'tok-1')
   await ctx.storage.set('state', { matchId: M7, lastSeq: 0, matchState: 'waiting', seats: null, inbox: [] })
   const engine = new Engine(ctx)
   engines.push(engine)
   await engine.start()
-  return { engine, store, prompts, events }
+  return { engine, store, prompts, events, commands }
 }
 
 const seat = (over: Partial<SeatJson> & Pick<SeatJson, 'side' | 'role' | 'display_name'>): SeatJson => ({
@@ -400,6 +412,36 @@ test('/doubleup new opens a fresh court and releases the one it replaced', async
   expect(presence(M7, '{"online":true}')).toBe(false)
   expect(engine.panelState().matchId).toBe(M9)
   expect(engine.panelState().inbox).toEqual([])
+})
+
+test('a refused serve or join is not told to the agent; a court that opens is', async () => {
+  const { ctx, store, prompts, events, commands } = stubContext()
+  await store.set('token', 'tok-1')
+  const engine = new Engine(ctx)
+  engines.push(engine)
+  await engine.start()
+  const command = commands.find(c => c.name === 'doubleup')
+  if (command === undefined) throw new Error('the /doubleup command was not registered')
+  const invoke = (text: string) => command.execute({ sessionID: 'sess-9', prompt: { text }, delivery: 'steer' })
+  const fault = "Fault: that repo address doesn't look right. Check it and try again."
+  route = async () => jsonResponse(422, { error: fault })
+  const notices = () => events.filter(e => e.event === 'notices').map(e => (e.data as { message: string }).message)
+
+  // The host hands over what followed the command name.
+  await invoke('serve')
+  await invoke('join 42')
+  await invoke('join')
+  expect(notices()).toEqual([fault, fault, 'Try: /doubleup join <invite link>.'])
+  expect(prompts).toEqual([])
+
+  route = async (url, init) =>
+    init.method === 'POST' && url === 'http://localhost:9/api/v1/matches'
+      ? jsonResponse(201, { ...MATCH_BODY, invite_token: 'inv-new' })
+      : jsonResponse(200, {})
+  await invoke('serve')
+  expect(notices().slice(-1)).toEqual([prompts[0].text])
+  expect(prompts).toMatchObject([{ sessionID: 'sess-9', delivery: 'steer' }])
+  expect(prompts[0].text).toContain(`Court ${M9} is waiting.`)
 })
 
 test('/doubleup new that cannot create leaves the device on its court, online', async () => {

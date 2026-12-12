@@ -447,10 +447,12 @@ export class Engine {
       execute: async ({ sessionID, prompt, delivery }) => {
         const out = await this.runCommand(prompt.text ?? '')
         // Every result reaches the person through the notices channel
-        // (the TUI toasts it and the band keeps it); serve and join also
-        // reach the agent, so its next turn knows the court.
+        // (the TUI toasts it and the band keeps it). A court that opened
+        // or was joined also reaches the agent, so its next turn knows it;
+        // a fault or a usage line is the person's to act on, and waking
+        // the agent with it only starts it working on the failure.
         this.notify(out.text)
-        if (out.tellAgent) {
+        if (out.tellAgent && isCourtNotice(out.text)) {
           try {
             await this.ctx.session.prompt({ sessionID, text: out.text, delivery })
           } catch {}
@@ -832,6 +834,12 @@ function prop(source: unknown, key: string): unknown {
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
+}
+
+// What serve, new and join answer when a court came out of it: `Court <id>
+// is waiting. …` or `Court <id> joined. It is <state>.`
+function isCourtNotice(text: string): boolean {
+  return text.startsWith('Court ')
 }
 
 // The persisted state blob is this plugin's own writing, but a stale or
