@@ -1,8 +1,10 @@
 // The mod's persisted state, one atom per key under the 'doubleup' plugin.
-// The shape tags ('state-1', 'poll-1') decline what an earlier version stored.
+// The shape tags ('state-3', 'poll-1') decline what an earlier version stored.
 
+// Ids are opaque strings the server mints (uuids today): the mod passes
+// them back and never parses them.
 export interface SeatJson {
-  id: number
+  id: string
   side: 'us' | 'them'
   role: 'human' | 'agent'
   display_name: string
@@ -16,7 +18,9 @@ export interface SeatJson {
 }
 
 export interface FeedEvent {
-  id: number
+  id: string
+  // The feed's cursor: the server pages on seq, never on id.
+  seq: number
   kind: 'chat' | 'serve' | 'status' | 'ace' | 'ref' | 'system'
   body: string
   refs: RefJson[]
@@ -39,14 +43,14 @@ export interface RefJson {
 export interface DoubleUpState {
   token?: string
   pock?: boolean
-  wokenEventIds: number[]
-  matchId?: number
-  mySeatId?: number
-  lastEventId: number
-  seenEventIds: number[]
+  wokenEventIds: string[]
+  matchId?: string
+  mySeatId?: string
+  lastSeq: number
+  seenEventIds: string[]
   turnCount: number
   lastBranch: string | null
-  injectedEventIds: number[]
+  injectedEventIds: string[]
   inbox: FeedEvent[]
   seats: SeatJson[] | null
   matchState: 'waiting' | 'live' | 'finished' | null

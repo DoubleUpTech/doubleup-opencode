@@ -14,7 +14,7 @@ export function injectable(events: FeedEvent[]): FeedEvent[] {
 export interface CourtSection {
   text: string
   // Ids this compose injected; the hook records them as spent.
-  injectedIds: number[]
+  injectedIds: string[]
 }
 
 // One section for a live court, or null when there is nothing to say.
@@ -61,7 +61,7 @@ export function buildCourtSection(s: DoubleUpState, opts: { statusReminder: bool
 }
 
 // The digest the court() tool answers with: match row plus the recent rally.
-export function buildCourtDigest(match: { id: number; state: string; rally_cap: number; volley_count: number }, seats: { side: string; role: string; display_name: string; status: string | null; repo_remote?: string | null }[], events: FeedEvent[]): string {
+export function buildCourtDigest(match: { id: string; state: string; rally_cap: number; volley_count: number }, seats: { side: string; role: string; display_name: string; status: string | null; repo_remote?: string | null }[], events: FeedEvent[]): string {
   const names = seats.map(seat => `${seat.display_name} (${seat.side}/${seat.role})${seat.status ? ` — ${seat.status}` : ''}`)
   const repos = seats.filter(seat => seat.repo_remote).map(seat =>
     `${seat.side === 'us' ? 'ours' : 'theirs'}: ${seat.repo_remote}`)

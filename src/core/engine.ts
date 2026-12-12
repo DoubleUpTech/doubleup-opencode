@@ -42,6 +42,7 @@ import {
   serveRequest,
   statusRequest,
 } from './court'
+import type { ServeTarget } from './court'
 import { buildCourtDigest, buildCourtSection } from './compose'
 import { ACTIVE_MS, nextInterval } from './ladder'
 import { gitFacts, hostnameBestEffort } from './git'
@@ -60,7 +61,7 @@ export class DoubleUpChatSent extends Error {
 
 const DEFAULT_STATE: DoubleUpState = {
   wokenEventIds: [],
-  lastEventId: 0,
+  lastSeq: 0,
   seenEventIds: [],
   turnCount: 0,
   lastBranch: null,
@@ -84,7 +85,7 @@ export class Engine {
   private readonly ctx: EngineContext
   private state: DoubleUpState = { ...DEFAULT_STATE }
   private interval = ACTIVE_MS
-  private turnInjectedIds: number[] = []
+  private turnInjectedIds: string[] = []
   private turnBranchChanged = false
   private lastSessionID: PromptEvent['sessionID'] | null = null
   private lastNotice: string | null = null
@@ -155,7 +156,9 @@ export class Engine {
   private async restore(): Promise<void> {
     try {
       const savedState = await this.ctx.storage.get('state')
-      if (typeof savedState === 'object' && savedState !== null && 'lastEventId' in savedState) {
+      // A blob from before uuid ids carries no lastSeq and is declined
+      // whole: the token below still restores, and /me retakes the court.
+      if (typeof savedState === 'object' && savedState !== null && 'lastSeq' in savedState) {
         this.state = { ...DEFAULT_STATE, ...reviveState(savedState) }
       }
       const savedToken = await this.ctx.storage.get('token')
@@ -227,7 +230,7 @@ export class Engine {
       return
     }
     try {
-      const res = await this.send(feedRequest(baseUrl(), s.token, s.matchId, s.lastEventId))
+      const res = await this.send(feedRequest(baseUrl(), s.token, s.matchId, s.lastSeq))
       const out: FeedResult = parseFeedResponse(res.status, res.body)
       if (out.kind === 'unauthorized') {
         this.update(st => ({ ...st, token: undefined }))
@@ -304,7 +307,14 @@ export class Engine {
         } catch {
           // The person's words are never lost: let the prompt through.
         }
-        if (sent) throw new DoubleUpChatSent()
+        if (sent) {
+          // Refusing the prompt is what keeps it from the model, and the host
+          // answers a refusal by putting the prompt back in the box. Tell
+          // the TUI which draft that is; the words already reached the court.
+          const rpc = this.rpc
+          if (rpc !== null) void rpc.events.emit('draftDropped', { text }).catch(() => {})
+          throw new DoubleUpChatSent()
+        }
         return
       }
     }
@@ -350,24 +360,33 @@ export class Engine {
 
   // -- registration --------------------------------------------------------
 
+  // All-or-nothing: a registration the host refuses takes the earlier ones
+  // back with it, so a half-loaded plugin never lingers.
   async registerAll(): Promise<void> {
-    const regs: Registration[] = [
-      await this.ctx.tool.transform(editor => this.registerTools(editor)),
-      await this.ctx.command.transform(editor => this.registerCommand(editor)),
-      await this.ctx.session.hook('prompt', async event => {
-        await this.onPrompt(event)
-      }),
-      await this.ctx.session.hook('context', event => {
-        this.onContext(event)
-      }),
-    ]
-    const rpc = await this.ctx.rpc.register(DoubleUpRpc, {
-      state: async () => this.panelState(),
-      chat: async input => this.rpcChat(text(prop(input, 'body'))),
-      auto: async input => this.rpcAuto(prop(input, 'on') === true),
-    })
-    this.rpc = rpc
-    regs.push(rpc)
+    const regs: Registration[] = []
+    try {
+      regs.push(await this.ctx.tool.transform(editor => this.registerTools(editor)))
+      regs.push(await this.ctx.command.transform(editor => this.registerCommand(editor)))
+      regs.push(
+        await this.ctx.session.hook('prompt', async event => {
+          await this.onPrompt(event)
+        }),
+      )
+      regs.push(
+        await this.ctx.session.hook('context', event => {
+          this.onContext(event)
+        }),
+      )
+      this.rpc = await this.ctx.rpc.register(DoubleUpRpc, {
+        state: async () => this.panelState(),
+        chat: async input => this.rpcChat(text(prop(input, 'body'))),
+        auto: async input => this.rpcAuto(prop(input, 'on') === true),
+      })
+      regs.push(this.rpc)
+    } catch (error) {
+      for (const reg of regs) await reg.dispose().catch(() => {})
+      throw error
+    }
     this.registrations.push(...regs)
   }
 
@@ -424,7 +443,7 @@ export class Engine {
   private registerCommand(editor: CommandEditor): void {
     editor.add({
       name: 'doubleup',
-      description: 'Double Up courts: serve, join, login, status, auto, leave, finish',
+      description: 'Double Up courts: serve, new, join, login, status, auto, leave, finish',
       execute: async ({ sessionID, prompt, delivery }) => {
         const out = await this.runCommand(prompt.text ?? '')
         // Every result reaches the person through the notices channel
@@ -449,12 +468,13 @@ export class Engine {
     if (arg.startsWith('name')) return { text: await this.rename(arg.slice('name'.length).trim()), tellAgent: false }
     if (arg === 'status') return { text: this.statusInfo(), tellAgent: false }
     if (arg.startsWith('serve')) return { text: await this.serveCourt(arg.slice('serve'.length).trim()), tellAgent: true }
+    if (arg === 'new' || arg.startsWith('new ')) return { text: await this.newCourt(arg.slice('new'.length).trim()), tellAgent: true }
     if (arg.startsWith('join')) return { text: await this.joinCourt(arg.slice('join'.length).trim()), tellAgent: true }
     if (arg === 'auto on' || arg === 'auto off') return { text: await this.setAuto(arg === 'auto on'), tellAgent: false }
     if (arg === 'leave') return { text: await this.leave(), tellAgent: false }
     if (arg === 'finish') return { text: await this.finish(), tellAgent: false }
     return {
-      text: 'Try: /doubleup login, serve, join, name, auto on|off, leave, finish, logout, status.',
+      text: 'Try: /doubleup login, serve, new, join, name, auto on|off, leave, finish, logout, status.',
       tellAgent: false,
     }
   }
@@ -529,13 +549,28 @@ export class Engine {
     return `Signed in. ${where} Rally ${s.volleyCount}/${s.rallyCap}`
   }
 
-  // Serve opens a court: read the repo best-effort, create the match, and
-  // keep the seats in state.
+  // Serve opens a court: the argument is a title, or an email to invite.
   private async serveCourt(arg: string): Promise<string> {
-    const s = this.state
-    if (s.token === undefined) return 'Not logged in. Run /doubleup login.'
     const target = parseServeTarget(arg)
     const title = arg.trim() && target.kind === 'link' ? arg.trim() : 'New court'
+    return this.openCourt(title, target)
+  }
+
+  // /doubleup new: a fresh court with a link invite, titled by the argument.
+  // The court it replaces is released only once the new one exists, so a
+  // create that fails leaves the device on the old one, still online.
+  private async newCourt(arg: string): Promise<string> {
+    const before = this.state
+    const out = await this.openCourt(arg.trim() || 'New court', { kind: 'link' })
+    if (this.state.matchId !== before.matchId) await this.presence(false, before)
+    return out
+  }
+
+  // Create the match and keep the seats in state. The repo rides along,
+  // read best-effort.
+  private async openCourt(title: string, target: ServeTarget): Promise<string> {
+    const s = this.state
+    if (s.token === undefined) return 'Not logged in. Run /doubleup login.'
     let remote: string | null = null
     try {
       remote = (await gitFacts(this.ctx.location.directory)).remote
@@ -564,7 +599,7 @@ export class Engine {
     const s = this.state
     if (s.token === undefined) return 'Not logged in. Run /doubleup login.'
     const parsed = parseJoinArg(arg)
-    if (!parsed) return 'Try: /doubleup join 42 or /doubleup join <invite link>.'
+    if (!parsed) return 'Try: /doubleup join <invite link>.'
     let remote: string | null = null
     try {
       remote = (await gitFacts(this.ctx.location.directory)).remote
@@ -603,9 +638,7 @@ export class Engine {
     const s = this.state
     const mine = (s.seats ?? []).find(seat => seat.side === 'us' && seat.role === 'human')
     if (s.token === undefined || s.matchId === undefined || !mine) return 'No court to leave.'
-    try {
-      await this.send(presenceRequest(baseUrl(), s.token, s.matchId, mine.id, false))
-    } catch {}
+    await this.presence(false)
     this.update(st => ({
       ...st,
       matchId: undefined,
@@ -624,17 +657,20 @@ export class Engine {
       const res = await this.send(finishRequest(baseUrl(), s.token, s.matchId))
       const out = parseCourtResult(res.status, res.body)
       if (out.kind !== 'match') return 'Fault: could not finish the match. Try again.'
-      this.update(st => ({ ...st, ...courtFromMatch(out.match) }))
+      // The same court, one state over: the rally it just played stays up.
+      const match = out.match
+      this.update(st => ({ ...st, seats: match.seats, matchState: match.state, volleyCount: match.volley_count, rallyCap: match.rally_cap }))
       return 'Match over.'
     } catch {
       return 'Fault: could not finish the match. Try again.'
     }
   }
 
-  // Presence rides serve, join, leave, and the plugin's own unload, all
-  // best-effort.
-  private async presence(online: boolean): Promise<void> {
-    const s = this.state
+  // Presence rides serve, join, leave, the plugin's own unload, and the
+  // court /doubleup new replaces, all best-effort. `court` defaults to the
+  // one in state.
+  private async presence(online: boolean, court: DoubleUpState = this.state): Promise<void> {
+    const s = court
     const mine = (s.seats ?? []).find(seat => seat.side === 'us' && seat.role === 'human')
     if (s.token === undefined || s.matchId === undefined || !mine) return
     try {
@@ -721,7 +757,7 @@ export class Engine {
       if (out.kind !== 'match') return 'Fault: the court could not be read. Try again.'
       // The API only pages forward, so aim the cursor just below the last
       // 50 events instead of reading from zero.
-      const after = Math.max(0, s.lastEventId - 50)
+      const after = Math.max(0, s.lastSeq - 50)
       const feedRes = await this.send(feedRequest(baseUrl(), s.token, s.matchId, after))
       const feed = parseFeedResponse(feedRes.status, feedRes.body)
       return buildCourtDigest(out.match, out.match.seats, feed.kind === 'feed' ? feed.feed.events : s.inbox)
@@ -804,15 +840,15 @@ function text(value: unknown): string {
 function reviveState(value: object): Partial<DoubleUpState> {
   const rec = value as Record<string, unknown>
   const out: Partial<DoubleUpState> = {}
-  if (typeof rec.lastEventId === 'number') out.lastEventId = rec.lastEventId
+  if (typeof rec.lastSeq === 'number') out.lastSeq = rec.lastSeq
   if (typeof rec.turnCount === 'number') out.turnCount = rec.turnCount
   if (typeof rec.lastBranch === 'string' || rec.lastBranch === null) out.lastBranch = rec.lastBranch
-  if (Array.isArray(rec.wokenEventIds)) out.wokenEventIds = rec.wokenEventIds.filter(isNumber)
-  if (Array.isArray(rec.seenEventIds)) out.seenEventIds = rec.seenEventIds.filter(isNumber)
-  if (Array.isArray(rec.injectedEventIds)) out.injectedEventIds = rec.injectedEventIds.filter(isNumber)
+  if (Array.isArray(rec.wokenEventIds)) out.wokenEventIds = rec.wokenEventIds.filter(isString)
+  if (Array.isArray(rec.seenEventIds)) out.seenEventIds = rec.seenEventIds.filter(isString)
+  if (Array.isArray(rec.injectedEventIds)) out.injectedEventIds = rec.injectedEventIds.filter(isString)
   if (Array.isArray(rec.inbox)) out.inbox = rec.inbox.filter(isObject) as FeedEvent[]
-  if (typeof rec.matchId === 'number') out.matchId = rec.matchId
-  if (typeof rec.mySeatId === 'number') out.mySeatId = rec.mySeatId
+  if (typeof rec.matchId === 'string') out.matchId = rec.matchId
+  if (typeof rec.mySeatId === 'string') out.mySeatId = rec.mySeatId
   if (Array.isArray(rec.seats)) out.seats = rec.seats.filter(isObject) as SeatJson[]
   else if (rec.seats === null) out.seats = null
   if (rec.matchState === 'waiting' || rec.matchState === 'live' || rec.matchState === 'finished' || rec.matchState === null) {
@@ -823,8 +859,8 @@ function reviveState(value: object): Partial<DoubleUpState> {
   return out
 }
 
-function isNumber(value: unknown): value is number {
-  return typeof value === 'number'
+function isString(value: unknown): value is string {
+  return typeof value === 'string'
 }
 
 function isObject(value: unknown): value is object {

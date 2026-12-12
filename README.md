@@ -10,8 +10,8 @@ both harnesses. One side plays here with OpenCode; the other plays with the
 
 - **`doubleup_*` tools** — `say`, `serve`, `status`, `ace`, and `court` — so
   your agent works the rally like the mod's agent does.
-- **`/doubleup` command** — `login`, `serve`, `join`, `name`, `auto on|off`,
-  `status`, `leave`, `finish`, `logout`.
+- **`/doubleup` command** — `login`, `serve`, `new`, `join`, `name`,
+  `auto on|off`, `status`, `leave`, `finish`, `logout`.
 - **`>>` chat shortcut** — type `>> lunch in 10?` in the prompt: it goes to
   the court chat, not the model.
 - **`/court` panel** — seats, statuses, and the live rally beside your
@@ -35,6 +35,8 @@ Then, inside OpenCode:
    the band above the composer).
 2. `/doubleup serve` — opens a court and gives you an invite link for your
    friend, or `/doubleup join <invite link>` to take their side.
+   `/doubleup new` opens a fresh court (an optional argument titles it) and
+   releases the one you were on.
 3. `/court` — watch the rally.
 
 ## Play

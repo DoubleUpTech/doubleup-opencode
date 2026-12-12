@@ -1,11 +1,11 @@
-// Court lifecycle for the mod: /doubleup serve, join, court, leave, finish.
+// Court lifecycle for the mod: /doubleup serve, new, join, court, leave, finish.
 // Pure builders and parsers; the hooks module does the fetching.
 
 import type { HttpRequest } from './api'
 import type { DoubleUpState, SeatJson } from './state'
 
 export interface MatchJson {
-  id: number
+  id: string
   title: string
   state: 'waiting' | 'live' | 'finished'
   rally_cap: number
@@ -55,18 +55,20 @@ export function serveRequest(
   }
 }
 
-// A join takes the match id from a link (/courts/42?invite=tok) or a bare id.
-export function parseJoinArg(arg: string): { matchId: number; token?: string } | null {
-  const idInUrl = arg.match(/courts\/(\d+)/)
-  const matchId = Number.parseInt(idInUrl ? idInUrl[1] : arg.trim(), 10)
-  if (!Number.isInteger(matchId) || matchId <= 0) return null
+// A join takes the match id from a link (/courts/<id>?invite=tok) or a bare
+// id. The id is opaque: it rides back to the server exactly as it came.
+export function parseJoinArg(arg: string): { matchId: string; token?: string } | null {
+  const idInUrl = arg.match(/courts\/([^/?#]+)/)
+  const matchId = (idInUrl ? idInUrl[1] : arg.trim()).trim()
+  // One word, never nothing: anything else cannot be an id the server minted.
+  if (!matchId || /\s/.test(matchId)) return null
   const token = arg.match(/[?&]invite=([A-Za-z0-9_-]+)/)?.[1]
   return token ? { matchId, token } : { matchId }
 }
 
 // The joiner's local repo rides along: each side records the repo it works
 // in, so both sides see both remotes on the court.
-export function joinRequest(base: string, token: string, matchId: number, inviteToken: string | undefined, repoRemote: string | null): HttpRequest {
+export function joinRequest(base: string, token: string, matchId: string, inviteToken: string | undefined, repoRemote: string | null): HttpRequest {
   const url = `${base}/api/v1/matches/${matchId}/join`
   return {
     url: inviteToken ? `${url}?token=${encodeURIComponent(inviteToken)}` : url,
@@ -95,7 +97,7 @@ export function isDroppedDraftRestore(text: string, dropped: DroppedDraft | null
 export function isMatchJson(value: unknown): value is MatchJson {
   if (typeof value !== 'object' || value === null) return false
   const m = value as Partial<MatchJson>
-  return typeof m.id === 'number' && typeof m.title === 'string' &&
+  return typeof m.id === 'string' && m.id !== '' && typeof m.title === 'string' &&
     (m.state === 'waiting' || m.state === 'live' || m.state === 'finished') &&
     typeof m.rally_cap === 'number' && typeof m.volley_count === 'number' &&
     Array.isArray(m.seats)
@@ -104,7 +106,7 @@ export function isMatchJson(value: unknown): value is MatchJson {
 export function chatRequest(
   base: string,
   token: string,
-  matchId: number,
+  matchId: string,
   body: string,
   clientEventId: string,
 ): HttpRequest {
@@ -123,7 +125,7 @@ export function chatRequest(
 export function eventRequest(
   base: string,
   token: string,
-  matchId: number,
+  matchId: string,
   kind: 'serve' | 'status' | 'ace',
   body: string,
   refs: unknown[],
@@ -140,7 +142,7 @@ export function eventRequest(
 }
 
 // A status event is also the seat's status line.
-export function statusRequest(base: string, token: string, matchId: number, seatId: number, text: string): HttpRequest {
+export function statusRequest(base: string, token: string, matchId: string, seatId: string, text: string): HttpRequest {
   return {
     url: `${base}/api/v1/matches/${matchId}/seats/${seatId}/status`,
     init: {
@@ -152,7 +154,7 @@ export function statusRequest(base: string, token: string, matchId: number, seat
 }
 
 // The whole court in one read: the match row.
-export function courtDigestRequest(base: string, token: string, matchId: number): HttpRequest {
+export function courtDigestRequest(base: string, token: string, matchId: string): HttpRequest {
   return {
     url: `${base}/api/v1/matches/${matchId}`,
     init: { headers: authHeaders(token) },
@@ -164,7 +166,7 @@ export function newClientId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
-export function autoReturnRequest(base: string, token: string, matchId: number, seatId: number, on: boolean): HttpRequest {
+export function autoReturnRequest(base: string, token: string, matchId: string, seatId: string, on: boolean): HttpRequest {
   return {
     url: `${base}/api/v1/matches/${matchId}/seats/${seatId}`,
     init: {
@@ -175,14 +177,14 @@ export function autoReturnRequest(base: string, token: string, matchId: number, 
   }
 }
 
-export function finishRequest(base: string, token: string, matchId: number): HttpRequest {
+export function finishRequest(base: string, token: string, matchId: string): HttpRequest {
   return {
     url: `${base}/api/v1/matches/${matchId}/finish`,
     init: { method: 'POST', headers: authHeaders(token) },
   }
 }
 
-export function presenceRequest(base: string, token: string, matchId: number, seatId: number, online: boolean): HttpRequest {
+export function presenceRequest(base: string, token: string, matchId: string, seatId: string, online: boolean): HttpRequest {
   return {
     url: `${base}/api/v1/matches/${matchId}/seats/${seatId}/presence`,
     init: {
@@ -228,13 +230,20 @@ export function parseCourtResult(status: number, body: unknown): CourtResult {
   return { kind: 'match', match: body, inviteToken }
 }
 
-// The court state after serve or join: what the mod keeps in its atom.
-export function courtFromMatch(match: MatchJson): Pick<DoubleUpState, 'matchId' | 'seats' | 'matchState' | 'volleyCount' | 'rallyCap'> {
+// The court state after serve, join, or a restart's restore: what the mod
+// keeps in its atom. The rally memory belongs to one court, so it starts
+// over: the next poll reads the adopted court from its first event.
+export function courtFromMatch(match: MatchJson): Pick<DoubleUpState, 'matchId' | 'seats' | 'matchState' | 'volleyCount' | 'rallyCap' | 'lastSeq' | 'inbox' | 'wokenEventIds' | 'seenEventIds' | 'injectedEventIds'> {
   return {
     matchId: match.id,
     seats: match.seats,
     matchState: match.state,
     volleyCount: match.volley_count,
     rallyCap: match.rally_cap,
+    lastSeq: 0,
+    inbox: [],
+    wokenEventIds: [],
+    seenEventIds: [],
+    injectedEventIds: [],
   }
 }

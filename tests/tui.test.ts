@@ -6,7 +6,7 @@ import { eventLine, refLine, repoLine, seatLine } from '../src/core/render'
 import type { FeedEvent, RefJson, SeatJson } from '../src/core/state'
 
 const seat = (over: Partial<SeatJson> & Pick<SeatJson, 'side' | 'role' | 'display_name'>): SeatJson => ({
-  id: 1,
+  id: 'seat-1',
   status: null,
   status_at: null,
   last_seen_at: null,
@@ -17,7 +17,7 @@ const seat = (over: Partial<SeatJson> & Pick<SeatJson, 'side' | 'role' | 'displa
   ...over,
 })
 
-const ev = (over: Partial<FeedEvent> & Pick<FeedEvent, 'id' | 'kind' | 'body' | 'side' | 'role' | 'name'>): FeedEvent => ({
+const ev = (over: Partial<FeedEvent> & Pick<FeedEvent, 'id' | 'seq' | 'kind' | 'body' | 'side' | 'role' | 'name'>): FeedEvent => ({
   refs: [],
   to_side: null,
   client_event_id: null,
@@ -34,12 +34,13 @@ test('seatLine marks humans and agents, with status when set', () => {
 
 test('eventLine formats chat, serve with refs, and system', () => {
   expect(
-    eventLine(ev({ id: 1, kind: 'chat', body: 'lunch in 10?', side: 'them', role: 'human', name: 'Alex', to_side: 'them' })),
+    eventLine(ev({ id: 'ev-1', seq: 1, kind: 'chat', body: 'lunch in 10?', side: 'them', role: 'human', name: 'Alex', to_side: 'them' })),
   ).toBe('Alex → them: lunch in 10?')
   expect(
     eventLine(
       ev({
-        id: 2,
+        id: 'ev-2',
+        seq: 2,
         kind: 'serve',
         body: 'login fix',
         side: 'them',
@@ -49,8 +50,8 @@ test('eventLine formats chat, serve with refs, and system', () => {
       }),
     ),
   ).toBe("Alex's agent: serve login fix  ⎇ fix-login @abcdef1")
-  expect(eventLine(ev({ id: 3, kind: 'ace', body: 'shipped', side: 'us', role: 'agent', name: 'Sam' }))).toBe('Sam: ace shipped')
-  expect(eventLine(ev({ id: 4, kind: 'system', body: 'Match over.', side: 'us', role: 'human', name: 'Sam' }))).toBe('· Match over.')
+  expect(eventLine(ev({ id: 'ev-3', seq: 3, kind: 'ace', body: 'shipped', side: 'us', role: 'agent', name: 'Sam' }))).toBe('Sam: ace shipped')
+  expect(eventLine(ev({ id: 'ev-4', seq: 4, kind: 'system', body: 'Match over.', side: 'us', role: 'human', name: 'Sam' }))).toBe('· Match over.')
 })
 
 test('refLine covers every ref type', () => {

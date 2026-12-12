@@ -103,7 +103,7 @@ export function meRequest(base: string, token: string): HttpRequest {
   }
 }
 
-export type MeMatch = { id: number; state: 'waiting' | 'live' | 'finished' }
+export type MeMatch = { id: string; state: 'waiting' | 'live' | 'finished' }
 
 export type MeResult =
   | { kind: 'me'; matches: MeMatch[] }
@@ -118,7 +118,7 @@ export function parseMeResponse(status: number, body: unknown): MeResult {
   }
   const list: MeMatch[] = []
   for (const raw of matches) {
-    if (typeof raw !== 'object' || raw === null || typeof raw.id !== 'number') continue
+    if (typeof raw !== 'object' || raw === null || typeof raw.id !== 'string' || raw.id === '') continue
     const state = raw.state
     if (state === 'waiting' || state === 'live' || state === 'finished') {
       list.push({ id: raw.id, state })
@@ -127,7 +127,7 @@ export function parseMeResponse(status: number, body: unknown): MeResult {
   return { kind: 'me', matches: list }
 }
 
-export function feedRequest(base: string, token: string, matchId: number, after: number): HttpRequest {
+export function feedRequest(base: string, token: string, matchId: string, after: number): HttpRequest {
   return {
     url: `${base}/api/v1/matches/${matchId}/events?after=${after}`,
     init: { headers: { Authorization: `Bearer ${token}` } },
@@ -146,7 +146,10 @@ export function parseFeedResponse(status: number, body: unknown): FeedResult {
   return {
     kind: 'feed',
     feed: {
-      events: body.events,
+      // The feed pages by seq. An event without one, from a server that
+      // predates it, could never be acknowledged: leave it out rather than
+      // spoil the cursor.
+      events: body.events.filter(e => typeof e === 'object' && e !== null && typeof e.seq === 'number'),
       seats: body.seats,
       volley_count: 'volley_count' in body && typeof body.volley_count === 'number' ? body.volley_count : 0,
       rally_cap: 'rally_cap' in body && typeof body.rally_cap === 'number' ? body.rally_cap : 0,
@@ -167,10 +170,10 @@ export function deriveMatchState(events: FeedEvent[], seats: SeatJson[]): 'waiti
 // Fold one feed into the mod's state: advance the cursor, cap the inbox and
 // seen-id memory, and refresh the band's seat and rally snapshot.
 export function applyFeed(s: DoubleUpState, feed: Feed): DoubleUpState {
-  const top = feed.events.length > 0 ? feed.events[feed.events.length - 1].id : s.lastEventId
+  const top = feed.events.length > 0 ? feed.events[feed.events.length - 1].seq : s.lastSeq
   return {
     ...s,
-    lastEventId: Math.max(s.lastEventId, top),
+    lastSeq: Math.max(s.lastSeq, top),
     seenEventIds: [...s.seenEventIds, ...feed.events.map(e => e.id)].slice(-500),
     inbox: [...s.inbox, ...feed.events.map(ev => ({ ...ev, received_at: Date.now() }))].slice(-50),
     seats: feed.seats,

@@ -1,19 +1,22 @@
 // The Double Up TUI part: a court status band above the composer, a court
-// panel beside the transcript, the /court command, and attention when a
-// serve lands. All state arrives through the DoubleUpRpc from the server
-// part; the engine owns the logic, this part only renders.
+// panel beside the transcript, the /court command, attention when a serve
+// lands, and the box cleanup after a >> chat. All state arrives through the
+// DoubleUpRpc from the server part; the engine owns the logic.
 
 import { Plugin } from '@opencode/plugin/tui'
 import type { Context } from '@opencode/plugin/tui/plugin'
 import type { PanelInput } from '@opencode/plugin/tui/context'
-import { For, Show, createSignal } from 'solid-js'
+import { For, Show, createEffect, createSignal } from 'solid-js'
+import { trackDroppedDraft } from './draft'
 import { DoubleUpRpc } from './rpc'
 import type { PanelState } from './rpc'
 import { eventLine, repoLine, seatLine } from './core/render'
 import type { FeedEvent, SeatJson } from './core/state'
 
 const REFRESH_MS = 3000
+const NOTICE_TOAST_MS = 8000
 const PANEL_NAME = 'doubleup.court'
+const SERVE_NOTICE = 'Double Up serve from '
 
 export default Plugin.define({
   id: 'doubleup.court',
@@ -25,12 +28,18 @@ export default Plugin.define({
 
     const [state, setState] = createSignal<PanelState | null>(null)
 
+    // The TUI's client is not tied to a location. Every call names this
+    // plugin instance's location, read at call time: it is undefined until
+    // the TUI resolves its project, and the server would otherwise answer
+    // from its own default directory, where the server part may not be
+    // loaded.
+    const scope = () => ({ location: context.location })
     // The server validates its output against the RPC's JSON schema; the
     // cast narrows what that boundary already proved.
     const rpc = context.client.rpc(DoubleUpRpc)
     const refresh = async (): Promise<void> => {
       try {
-        setState((await rpc.state({})) as PanelState)
+        setState((await rpc.state({}, scope())) as PanelState)
       } catch {
         // The server part may not be loaded yet; the next tick retries.
       }
@@ -43,16 +52,15 @@ export default Plugin.define({
     // and the last notice (login URL and code, faults, serve summaries).
     const StatusBand = () => {
       const s = state()
+      const live = s !== null && s.matchId !== null && s.matchState !== null && s.matchState !== 'finished'
       return (
         <box flexDirection="column">
-          <Show when={s !== null && s.matchId !== null && s.matchState !== null && s.matchState !== 'finished'}>
+          <Show when={live}>
             <For each={s?.seats?.filter(seat => seat.side === 'us') ?? []}>{(seat: SeatJson) => <text fg={usColor()}>{seatLine(seat)}</text>}</For>
             <For each={s?.seats?.filter(seat => seat.side === 'them') ?? []}>{(seat: SeatJson) => <text fg={themColor()}>{seatLine(seat)}</text>}</For>
-            <Show when={s?.matchState !== null && s !== null}>
-              <text fg={muted()}>{`Rally ${s?.volleyCount ?? 0}/${s?.rallyCap ?? 0} — ${s?.matchState ?? ''}`}</text>
-            </Show>
+            <text fg={muted()}>{`Rally ${s?.volleyCount ?? 0}/${s?.rallyCap ?? 0} — ${s?.matchState ?? ''}`}</text>
           </Show>
-          <Show when={s?.lastNotice != null && s.lastNotice !== ''}>
+          <Show when={s !== null && s.lastNotice !== null}>
             <text fg={muted()}>{s?.lastNotice ?? ''}</text>
           </Show>
         </box>
@@ -65,7 +73,7 @@ export default Plugin.define({
       const body = await context.ui.dialog.prompt({ title: 'Say something to the court', placeholder: 'message' })
       if (body === undefined || body.trim() === '') return
       // RPC output crosses a validated JSON-schema boundary.
-      const out = (await rpc.chat({ body })) as { ok: boolean }
+      const out = (await rpc.chat({ body }, scope())) as { ok: boolean }
       if (!out.ok) {
         context.ui.toast.show({ title: 'Double Up', message: 'Fault: the court did not take that. Try again.', variant: 'error' })
       }
@@ -74,7 +82,7 @@ export default Plugin.define({
 
     const toggleAuto = async (): Promise<void> => {
       const current = state()?.autoReturn
-      await rpc.auto({ on: current !== true })
+      await rpc.auto({ on: current !== true }, scope())
       await refresh()
     }
 
@@ -91,27 +99,14 @@ export default Plugin.define({
       }))
 
       const s = state()
-      if (s === null) {
-        return (
-          <box flexDirection="column" flexGrow={1}>
-            <text fg={muted()}>Double Up: connecting to the server part…</text>
-          </box>
-        )
-      }
-      if (!s.loggedIn) {
-        return (
-          <box flexDirection="column" flexGrow={1}>
-            <text fg={muted()}>Double Up: not logged in yet. Run /doubleup login.</text>
-          </box>
-        )
-      }
-      if (s.matchId === null) {
-        return (
-          <box flexDirection="column" flexGrow={1}>
-            <text fg={muted()}>No court yet. Try /doubleup serve or /doubleup join {'<invite link>'}.</text>
-          </box>
-        )
-      }
+      const hint = (message: string) => (
+        <box flexDirection="column" flexGrow={1}>
+          <text fg={muted()}>{message}</text>
+        </box>
+      )
+      if (s === null) return hint('Double Up: connecting to the server part…')
+      if (!s.loggedIn) return hint('Double Up: not logged in yet. Run /doubleup login.')
+      if (s.matchId === null) return hint('No court yet. Try /doubleup serve or /doubleup join <invite link>.')
       const seats = s.seats ?? []
       const us = seats.filter(seat => seat.side === 'us')
       const them = seats.filter(seat => seat.side === 'them')
@@ -155,19 +150,28 @@ export default Plugin.define({
           title: 'Open the Double Up court panel',
           slash: { name: 'court' },
           run: () => {
-            context.ui.panel.open(PANEL_NAME)
+            // The panel slot lives inside a session; from the home screen
+            // the host refuses and says so with false.
+            if (!context.ui.panel.open(PANEL_NAME)) {
+              context.ui.toast.show({ title: 'Double Up', message: 'Open or start a session first, then run /court.' })
+            }
           },
         },
       ],
     }))
 
-    // Every notice refreshes the band; serves also ring for attention when
-    // the terminal is out of focus.
+    // Every notice refreshes the band and toasts (the toast reaches screens
+    // that have no band, like a fresh session); serves also ring for
+    // attention when the terminal is out of focus.
     const stopNotices = rpc.events.on('notices', event => {
+      // Events arrive from every location; only this court's matter.
+      const here = context.location?.directory
+      if (here !== undefined && event.location.directory !== here) return
       void refresh()
       const message = event.data['message']
       if (typeof message !== 'string' || message === '') return
-      if (/serve/i.test(message)) {
+      context.ui.toast.show({ title: 'Double Up', message, duration: NOTICE_TOAST_MS })
+      if (message.startsWith(SERVE_NOTICE)) {
         void context.attention.notify({
           title: 'Double Up',
           message,
@@ -177,10 +181,33 @@ export default Plugin.define({
       }
     })
 
+    // A >> prompt goes to the court as chat and never reaches the model: the
+    // server part sends it, then refuses the prompt, and the host answers a
+    // refusal by putting the prompt back. Only that put-back is cleared; a
+    // prompt typed in the meantime is not.
+    const draft = trackDroppedDraft({
+      settle: () => rpc.state({}, scope()),
+      boxText: () => context.renderer.currentFocusedEditor?.plainText ?? null,
+      clear: () => context.keymap.dispatch('prompt.clear'),
+    })
+    // The home screen keeps a refused new-session prompt as its draft and
+    // shows it again each time it opens.
+    createEffect(() => {
+      if (context.ui.router.current().type === 'home') void draft.home()
+    })
+    const stopDropped = rpc.events.on('draftDropped', event => {
+      const here = context.location?.directory
+      if (here !== undefined && event.location.directory !== here) return
+      const text = event.data['text']
+      if (typeof text !== 'string' || text === '') return
+      void draft.note(text)
+    })
+
     const timer = setInterval(() => void refresh(), REFRESH_MS)
 
     return () => {
       clearInterval(timer)
+      stopDropped()
       stopNotices()
       disposePanel()
       disposeBand()

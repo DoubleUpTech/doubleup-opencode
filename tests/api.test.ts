@@ -12,6 +12,9 @@ import {
 } from '../src/core/api'
 import type { DoubleUpState, FeedEvent, SeatJson } from '../src/core/state'
 
+// An id as the server mints it: a uuid, opaque to the mod.
+const COURT = '4ccf3c2a-72f3-44fa-aa7b-a7fc1cd0d134'
+
 const res = (status: number, body: unknown) => ({ status, json: async () => body })
 
 test('the base url defaults to production and honors DOUBLEDUP_URL', () => {
@@ -52,8 +55,8 @@ test('the token poll reads pending, granted, and expired', () => {
 })
 
 test('the feed sends the bearer token and the cursor, and parses statuses', () => {
-  const req = feedRequest('https://x', 'tok-9', 12, 34)
-  expect(req.url).toBe('https://x/api/v1/matches/12/events?after=34')
+  const req = feedRequest('https://x', 'tok-9', COURT, 34)
+  expect(req.url).toBe(`https://x/api/v1/matches/${COURT}/events?after=34`)
   expect(req.init.headers?.Authorization).toBe('Bearer tok-9')
 
   expect(parseFeedResponse(304, null).kind).toBe('not_modified')
@@ -73,13 +76,15 @@ test('the feed sends the bearer token and the cursor, and parses statuses', () =
 })
 
 const seat = (side: 'us' | 'them', role: 'human' | 'agent', name: string): SeatJson => ({
-  id: 1, side, role, display_name: name, status: null, status_at: null,
+  id: 'seat-1', side, role, display_name: name, status: null, status_at: null,
   last_seen_at: null, presence: 'online', auto_return: false, harness: null, repo_remote: null,
 })
 
-const chat = (id: number, body: string): FeedEvent => ({
-  id, kind: 'chat', body, refs: [], side: 'them', role: 'human', name: 'Alex',
-  to_side: null, client_event_id: `c${id}`, created_at: '2026-11-22T12:00:00Z',
+// Event ids never double as cursors: a non-numeric id keeps an id-based
+// cursor from passing as a seq.
+const chat = (seq: number, body: string): FeedEvent => ({
+  id: `ev-${seq}`, seq, kind: 'chat', body, refs: [], side: 'them', role: 'human', name: 'Alex',
+  to_side: null, client_event_id: `c${seq}`, created_at: '2026-11-22T12:00:00Z',
 })
 
 test('match state derives from the feed: waiting, live, finished', () => {
@@ -87,7 +92,7 @@ test('match state derives from the feed: waiting, live, finished', () => {
   expect(deriveMatchState([], [seat('us', 'human', 'Sam'), seat('them', 'human', 'Alex')])).toBe('live')
 
   const over: FeedEvent[] = [{
-    id: 9, kind: 'system', body: 'Match over.', refs: [], side: 'us', role: 'human',
+    id: 'ev-9', seq: 9, kind: 'system', body: 'Match over.', refs: [], side: 'us', role: 'human',
     name: 'Sam', to_side: null, client_event_id: null, created_at: '2026-11-22T12:00:00Z',
   }]
   expect(deriveMatchState(over, [seat('us', 'human', 'Sam'), seat('them', 'human', 'Alex')])).toBe('finished')
@@ -98,8 +103,8 @@ test('applyFeed advances the cursor, caps the inbox, and refreshes the snapshot'
   function fresh() {
     return {
       wokenEventIds: [],
-      lastEventId: 3,
-      seenEventIds: [1, 2, 3],
+      lastSeq: 3,
+      seenEventIds: ['ev-1', 'ev-2', 'ev-3'],
       turnCount: 0,
       lastBranch: null,
       injectedEventIds: [],
@@ -117,10 +122,40 @@ test('applyFeed advances the cursor, caps the inbox, and refreshes the snapshot'
     rally_cap: 10,
     wake: false,
   })
-  expect(folded.lastEventId).toBe(5)
-  expect(folded.seenEventIds).toEqual([1, 2, 3, 4, 5])
+  expect(folded.lastSeq).toBe(5)
+  expect(folded.seenEventIds).toEqual(['ev-1', 'ev-2', 'ev-3', 'ev-4', 'ev-5'])
   expect(folded.inbox.length).toBe(3)
   expect(folded.matchState).toBe('live')
   expect(folded.volleyCount).toBe(2)
   expect(folded.rallyCap).toBe(10)
+})
+
+test('a feed from a server that predates seq leaves the cursor alone', () => {
+  const s = {
+    wokenEventIds: [],
+    lastSeq: 3,
+    seenEventIds: ['ev-3'],
+    turnCount: 0,
+    lastBranch: null,
+    injectedEventIds: [],
+    inbox: [chat(3, 'earlier')],
+    seats: null,
+    matchState: 'waiting',
+    volleyCount: 0,
+    rallyCap: 0,
+  } satisfies DoubleUpState
+  const { seq: _dropped, ...older } = chat(4, 'lunch in 10?')
+  const out = parseFeedResponse(200, {
+    events: [older], seats: [seat('them', 'human', 'Alex')], volley_count: 1, rally_cap: 10, wake: false,
+  })
+  expect(out.kind).toBe('feed')
+  if (out.kind !== 'feed') return
+  // Nothing folded, so the cursor holds at 3 and the seats still refresh.
+  const held = applyFeed(s, out.feed)
+  expect(held.lastSeq).toBe(3)
+  expect(held.inbox.map(one => one.body)).toEqual(['earlier'])
+  expect(held.seenEventIds).toEqual(['ev-3'])
+  expect(held.seats?.length).toBe(1)
+  // Once the server sends seq, the same poll catches up from that cursor.
+  expect(applyFeed(held, { ...out.feed, events: [chat(4, 'lunch in 10?')] }).lastSeq).toBe(4)
 })

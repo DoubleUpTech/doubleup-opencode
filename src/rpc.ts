@@ -1,6 +1,7 @@
 // The typed contract the server part implements and the TUI part calls:
 // one state read for the band and the panel, chat from the panel's input,
-// the auto-return toggle, and the notices the server pushes to the TUI.
+// the auto-return toggle, and the notices the server pushes to the TUI,
+// plus the one draft it dropped: a >> prompt the host may put back.
 // JSON Schema values are `unknown` on both sides, so the PanelState
 // interface is the shared shape both ends cast to.
 
@@ -9,7 +10,7 @@ import type { FeedEvent, SeatJson } from './core/state'
 
 export interface PanelState {
   loggedIn: boolean
-  matchId: number | null
+  matchId: string | null
   matchState: 'waiting' | 'live' | 'finished' | null
   volleyCount: number
   rallyCap: number
@@ -23,7 +24,7 @@ const stateOutput = {
   type: 'object',
   properties: {
     loggedIn: { type: 'boolean' },
-    matchId: { type: ['integer', 'null'] },
+    matchId: { type: ['string', 'null'] },
     matchState: { type: ['string', 'null'] },
     volleyCount: { type: 'integer' },
     rallyCap: { type: 'integer' },
@@ -55,6 +56,9 @@ export const DoubleUpRpc = Rpc.define({
   events: {
     notices: {
       schema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] },
+    },
+    draftDropped: {
+      schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
     },
   },
 })
