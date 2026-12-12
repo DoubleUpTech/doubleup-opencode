@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { isDroppedDraftRestore, DROP_RESTORE_WINDOW_MS, parseJoinArg } from '../src/core/court'
+import { isDroppedDraftRestore, DROP_RESTORE_WINDOW_MS, parseCourtResult, parseJoinArg } from '../src/core/court'
 import { parseMeResponse } from '../src/core/api'
 
 // Ids as the server mints them: uuids, opaque to the mod.
@@ -25,6 +25,16 @@ test('parseJoinArg reads a court link, a bare id, and refuses the rest', () => {
   expect(parseJoinArg(` ${OTHER} `)).toEqual({ matchId: OTHER })
   expect(parseJoinArg('42 43')).toBe(null)
   expect(parseJoinArg('   ')).toBe(null)
+})
+
+// A refusal keeps the server's own "Fault:" sentence, the reason a court
+// was not served or joined that only the server knows; its codes do not.
+test('parseCourtResult keeps the fault the server wrote and drops its bare codes', () => {
+  const fault = 'Fault: that repo address doesn\'t look right. Check it and try again.'
+  expect(parseCourtResult(422, { error: fault })).toEqual({ kind: 'refused', fault })
+  expect(parseCourtResult(422, { error: 'invalid_request' })).toEqual({ kind: 'refused' })
+  expect(parseCourtResult(401, 'nope')).toEqual({ kind: 'refused' })
+  expect(parseCourtResult(404, { error: 'not_found' })).toEqual({ kind: 'not_found' })
 })
 
 // The account's matches, as a restart reads them to retake a court.

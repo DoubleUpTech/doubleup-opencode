@@ -15,7 +15,7 @@ export interface MatchJson {
 
 export type CourtResult =
   | { kind: 'match'; match: MatchJson; inviteToken?: string }
-  | { kind: 'refused' }
+  | { kind: 'refused'; fault?: string }
   | { kind: 'not_found' }
 
 
@@ -219,11 +219,15 @@ function authHeaders(token: string): Record<string, string> {
 }
 
 // Serve and join both answer the match JSON at the top level (merged with
-// invite_token on a link invite). 401 means the token died mid-flight.
+// invite_token on a link invite). 401 means the token died mid-flight. The
+// server writes a "Fault:" sentence for what only it can see, such as a
+// repo address it will not record; that sentence is kept to be shown.
 export function parseCourtResult(status: number, body: unknown): CourtResult {
   if (status === 404) return { kind: 'not_found' }
-  if (status === 401) return { kind: 'refused' }
-  if (status >= 400) return { kind: 'refused' }
+  if (status >= 400) {
+    const error = typeof body === 'object' && body !== null && 'error' in body ? body.error : undefined
+    return typeof error === 'string' && error.startsWith('Fault: ') ? { kind: 'refused', fault: error } : { kind: 'refused' }
+  }
   if (!isMatchJson(body)) return { kind: 'refused' }
   const token = (body as { invite_token?: unknown }).invite_token
   const inviteToken = typeof token === 'string' ? token : undefined

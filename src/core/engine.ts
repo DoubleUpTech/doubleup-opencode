@@ -578,7 +578,7 @@ export class Engine {
     try {
       const res = await this.send(serveRequest(baseUrl(), s.token, title, remote, target, 'opencode'))
       const out = parseCourtResult(res.status, res.body)
-      if (out.kind === 'refused') return 'Fault: the court could not be created. Check the invite and try again.'
+      if (out.kind === 'refused') return out.fault ?? 'Fault: the court could not be created. Check the invite and try again.'
       if (out.kind === 'not_found') return 'Fault: we could not reach the court service. Try again.'
       this.update(st => ({ ...st, ...courtFromMatch(out.match) }))
       void this.presence(true)
@@ -607,6 +607,7 @@ export class Engine {
     try {
       const res = await this.send(joinRequest(baseUrl(), s.token, parsed.matchId, parsed.token, remote))
       const out = parseCourtResult(res.status, res.body)
+      if (out.kind === 'refused' && out.fault !== undefined) return out.fault
       if (out.kind !== 'match') return 'Fault: that invite did not open a court. Check the link and try again.'
       this.update(st => ({ ...st, ...courtFromMatch(out.match) }))
       void this.presence(true)
