@@ -5,6 +5,7 @@ import {
   baseUrl,
   deriveMatchState,
   feedRequest,
+  noteEnv,
   parseAuthorizeResponse,
   parseFeedResponse,
   parseTokenResponse,
@@ -17,7 +18,15 @@ const COURT = '4ccf3c2a-72f3-44fa-aa7b-a7fc1cd0d134'
 
 const res = (status: number, body: unknown) => ({ status, json: async () => body })
 
-test('the base url defaults to production and honors DOUBLEDUP_URL', () => {
+test('the base url defaults to production', () => {
+  expect(baseUrl()).toBe('https://www.doubleup.tech')
+})
+
+// The mod's runtime has no `process`: the override arrives through noteEnv.
+test('the base url is the one the hook noted, until the hook notes another', () => {
+  noteEnv({ DOUBLEDUP_URL: 'http://localhost:3000' })
+  expect(baseUrl()).toBe('http://localhost:3000')
+  noteEnv({ DOUBLEDUP_URL: undefined })
   expect(baseUrl()).toBe('https://www.doubleup.tech')
 })
 

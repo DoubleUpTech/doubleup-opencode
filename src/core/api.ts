@@ -55,9 +55,19 @@ export type FeedResult =
   | { kind: 'gone' }
   | { kind: 'error' }
 
+// The environment as the hook noted it, ahead of whatever the runtime
+// exposes: the mod's own runtime has no `process` at all.
+let notedEnv: Record<string, string | undefined> | undefined
+
+// A child process inherits the environment even where this module cannot
+// read it. The session.start hook hands what it saw to baseUrl() this way.
+export function noteEnv(env: Record<string, string | undefined>): void {
+  notedEnv = env
+}
+
 export function baseUrl(): string {
-  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
-  return env?.DOUBLEDUP_URL || 'https://www.doubleup.tech'
+  const runtime = globalThis as { process?: { env?: Record<string, string | undefined> } }
+  return notedEnv?.DOUBLEDUP_URL || runtime.process?.env?.DOUBLEDUP_URL || 'https://www.doubleup.tech'
 }
 
 export function authorizeRequest(base: string): HttpRequest {
