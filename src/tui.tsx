@@ -6,7 +6,7 @@
 import { Plugin } from '@opencode/plugin/tui'
 import type { Context } from '@opencode/plugin/tui/plugin'
 import type { PanelInput } from '@opencode/plugin/tui/context'
-import { For, Show, createEffect, createSignal } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from 'solid-js'
 import { trackDroppedDraft } from './draft'
 import { DoubleUpRpc } from './rpc'
 import type { PanelState } from './rpc'
@@ -17,6 +17,13 @@ const REFRESH_MS = 3000
 const NOTICE_TOAST_MS = 8000
 const PANEL_NAME = 'doubleup.court'
 const SERVE_NOTICE = 'Double Up serve from '
+// The server answers every read with fresh objects. A list memo with this
+// `equals` keeps its old array while every row would still read the same,
+// so the rows are not rebuilt by a read that changed nothing.
+const sameRows =
+  <T,>(read: (item: T) => string) =>
+  (a: T[], b: T[]) =>
+    a.length === b.length && a.every((item, i) => read(item) === read(b[i]))
 
 export default Plugin.define({
   id: 'doubleup.court',
@@ -46,22 +53,36 @@ export default Plugin.define({
     }
     void refresh()
 
+    // What the band and the panel draw. The slot renders its content once
+    // and leaves the updates to reactivity, so every read of the signal
+    // sits in a memo or a JSX getter: a value taken in a component body
+    // would pin that view to its first paint.
+    const live = createMemo(() => {
+      const s = state()
+      return s !== null && s.matchId !== null && s.matchState !== null && s.matchState !== 'finished'
+    })
+    const us = createMemo(() => (state()?.seats ?? []).filter(seat => seat.side === 'us'), undefined, {
+      equals: sameRows(seatLine),
+    })
+    const them = createMemo(() => (state()?.seats ?? []).filter(seat => seat.side === 'them'), undefined, {
+      equals: sameRows(seatLine),
+    })
+    const rally = createMemo(() => (state()?.inbox ?? []).slice(-20), undefined, { equals: sameRows(eventLine) })
+
     // -- status band --------------------------------------------------------
 
     // The band above the composer: our seats, their seats, the rally count,
     // and the last notice (login URL and code, faults, serve summaries).
     const StatusBand = () => {
-      const s = state()
-      const live = s !== null && s.matchId !== null && s.matchState !== null && s.matchState !== 'finished'
       return (
         <box flexDirection="column">
-          <Show when={live}>
-            <For each={s?.seats?.filter(seat => seat.side === 'us') ?? []}>{(seat: SeatJson) => <text fg={usColor()}>{seatLine(seat)}</text>}</For>
-            <For each={s?.seats?.filter(seat => seat.side === 'them') ?? []}>{(seat: SeatJson) => <text fg={themColor()}>{seatLine(seat)}</text>}</For>
-            <text fg={muted()}>{`Rally ${s?.volleyCount ?? 0}/${s?.rallyCap ?? 0} — ${s?.matchState ?? ''}`}</text>
+          <Show when={live()}>
+            <For each={us()}>{(seat: SeatJson) => <text fg={usColor()}>{seatLine(seat)}</text>}</For>
+            <For each={them()}>{(seat: SeatJson) => <text fg={themColor()}>{seatLine(seat)}</text>}</For>
+            <text fg={muted()}>{`Rally ${state()?.volleyCount ?? 0}/${state()?.rallyCap ?? 0} — ${state()?.matchState ?? ''}`}</text>
           </Show>
-          <Show when={s !== null && s.lastNotice !== null}>
-            <text fg={muted()}>{s?.lastNotice ?? ''}</text>
+          <Show when={state()?.lastNotice != null}>
+            <text fg={muted()}>{state()?.lastNotice ?? ''}</text>
           </Show>
         </box>
       )
@@ -98,30 +119,38 @@ export default Plugin.define({
         ],
       }))
 
-      const s = state()
       const hint = (message: string) => (
         <box flexDirection="column" flexGrow={1}>
           <text fg={muted()}>{message}</text>
         </box>
       )
-      if (s === null) return hint('Double Up: connecting to the server part…')
-      if (!s.loggedIn) return hint('Double Up: not logged in yet. Run /doubleup login.')
-      if (s.matchId === null) return hint('No court yet. Try /doubleup serve or /doubleup join <invite link>.')
-      const seats = s.seats ?? []
-      const us = seats.filter(seat => seat.side === 'us')
-      const them = seats.filter(seat => seat.side === 'them')
-      const rally = s.inbox.slice(-20)
-      const repos = repoLine(seats)
+      const view = createMemo(() => {
+        const s = state()
+        if (s === null) return 'connecting'
+        if (!s.loggedIn) return 'login'
+        if (s.matchId === null) return 'no-court'
+        return 'court'
+      })
+      const repos = createMemo(() => repoLine(state()?.seats ?? []))
       return (
         <box flexDirection="column" flexGrow={1}>
-          <text>{`court ${s.matchId} · ${s.matchState ?? 'fresh'} · Rally ${s.volleyCount}/${s.rallyCap}`}</text>
-          <Show when={repos !== null}>
-            <text fg={muted()}>{repos ?? ''}</text>
-          </Show>
-          <For each={us}>{(seat: SeatJson) => <text fg={usColor()}>{seatLine(seat)}</text>}</For>
-          <For each={them}>{(seat: SeatJson) => <text fg={themColor()}>{seatLine(seat)}</text>}</For>
-          <For each={rally}>{(ev: FeedEvent) => <text fg={ev.side === 'us' ? usColor() : themColor()}>{eventLine(ev)}</text>}</For>
-          <text fg={muted()}>{`c chat · a auto-return ${s.autoReturn === true ? 'on' : 'off'} · f fullscreen`}</text>
+          <Switch>
+            <Match when={view() === 'connecting'}>{hint('Double Up: connecting to the server part…')}</Match>
+            <Match when={view() === 'login'}>{hint('Double Up: not logged in yet. Run /doubleup login.')}</Match>
+            <Match when={view() === 'no-court'}>{hint('No court yet. Try /doubleup serve or /doubleup join <invite link>.')}</Match>
+            <Match when={view() === 'court'}>
+              <box flexDirection="column" flexGrow={1}>
+                <text>{`court ${state()?.matchId} · ${state()?.matchState ?? 'fresh'} · Rally ${state()?.volleyCount ?? 0}/${state()?.rallyCap ?? 0}`}</text>
+                <Show when={repos() !== null}>
+                  <text fg={muted()}>{repos() ?? ''}</text>
+                </Show>
+                <For each={us()}>{(seat: SeatJson) => <text fg={usColor()}>{seatLine(seat)}</text>}</For>
+                <For each={them()}>{(seat: SeatJson) => <text fg={themColor()}>{seatLine(seat)}</text>}</For>
+                <For each={rally()}>{(ev: FeedEvent) => <text fg={ev.side === 'us' ? usColor() : themColor()}>{eventLine(ev)}</text>}</For>
+                <text fg={muted()}>{`c chat · a auto-return ${state()?.autoReturn === true ? 'on' : 'off'} · f fullscreen`}</text>
+              </box>
+            </Match>
+          </Switch>
         </box>
       )
     }
