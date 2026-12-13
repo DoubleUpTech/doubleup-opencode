@@ -63,9 +63,11 @@ the published package, point `plugins` in `opencode.json` at the directory:
 { "plugins": [{ "package": "/absolute/path/to/doubleup-opencode" }] }
 ```
 
-The server part lives in `src/index.ts` + `src/core/engine.ts`, the TUI part
-in `src/tui.tsx`, and the typed contract between them in `src/rpc.ts`.
-`src/core/{api,court,compose,ladder,state,render}.ts` is ported 1:1 from the
-[mod][mod] so both harnesses speak the same protocol.
+The engine and the protocol modules live in
+[@doubleuptech/doubleup-core][core]; `src/core/engine.ts` is the OpenCode
+adapter over it. The server part is `src/index.ts` + that adapter, the TUI
+part `src/tui.tsx`, and the typed contract between them `src/rpc.ts`.
+
+[core]: https://github.com/DoubleUpTech/doubleup-plugins
 
 MIT licensed.

@@ -9,9 +9,8 @@ import type { PanelInput } from '@opencode/plugin/tui/context'
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from 'solid-js'
 import { trackDroppedDraft } from './draft'
 import { DoubleUpRpc } from './rpc'
-import type { PanelState } from './rpc'
-import { eventLine, repoLine, seatLine } from './core/render'
-import type { FeedEvent, SeatJson } from './core/state'
+import { eventLine, repoLine, seatLine } from '@doubleuptech/doubleup-core'
+import type { FeedEvent, PanelState, SeatJson } from '@doubleuptech/doubleup-core'
 
 const REFRESH_MS = 3000
 const NOTICE_TOAST_MS = 8000

@@ -16,6 +16,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@doubleuptech/doubleup-core": "git+https://github.com/DoubleUpTech/doubleup-plugins.git#v0.1.0",
     "@opencode/plugin": "latest"
   },
   "peerDependencies": {
