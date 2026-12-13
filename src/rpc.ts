@@ -6,19 +6,6 @@
 // interface is the shared shape both ends cast to.
 
 import { Rpc } from '@opencode/plugin/rpc'
-import type { FeedEvent, SeatJson } from './core/state'
-
-export interface PanelState {
-  loggedIn: boolean
-  matchId: string | null
-  matchState: 'waiting' | 'live' | 'finished' | null
-  volleyCount: number
-  rallyCap: number
-  seats: SeatJson[] | null
-  inbox: FeedEvent[]
-  autoReturn: boolean | null
-  lastNotice: string | null
-}
 
 const stateOutput = {
   type: 'object',
